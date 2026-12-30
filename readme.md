@@ -9,3 +9,9 @@ After that, you can run docker compose as usual:
 ```bash
 docker compose -f docker-compose.ghcr.yml up -d
 ```
+
+**Update to the latest version**:
+  ```bash
+  docker compose -f docker-compose.ghcr.yml pull app
+  docker compose -f docker-compose.ghcr.yml up -d app
+  ```
