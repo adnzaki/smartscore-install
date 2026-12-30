@@ -1,0 +1,113 @@
+# Konfigurasi Produksi Smartscore via GHCR (tanpa source code di server)
+# Di server cukup ada 2 file: docker-compose.ghcr.yml dan .env
+# Jalankan: docker compose -f docker-compose.ghcr.yml up -d
+
+services:
+  db:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:-smartscore}
+      MYSQL_USER: ${DB_USER:-smartscore}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      # Diperlukan agar media upload MEDIUMBLOB (foto siswa, logo, TTD, avatar, dokumen) aman
+      - --max-allowed-packet=64M
+    volumes:
+      - smartscore_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$$MYSQL_USER -p$$MYSQL_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 25s
+    networks:
+      - smartscore_net
+
+  app:
+    image: "${SMARTSCORE_IMAGE:?Set SMARTSCORE_IMAGE in .env}:${SMARTSCORE_TAG:-latest}"
+    pull_policy: always
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      AIVEN_MYSQL_HOST: db
+      AIVEN_MYSQL_PORT: "3306"
+      AIVEN_MYSQL_USER: ${DB_USER:-smartscore}
+      AIVEN_MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      AIVEN_MYSQL_DATABASE: ${DB_NAME:-smartscore}
+      AIVEN_MYSQL_SSL: "DISABLED"
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in .env}
+      BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-superadmin}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-superadmin@sekolah.sch.id}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    networks:
+      - smartscore_net
+
+  # Backup otomatis harian untuk database + seluruh media upload (tersimpan di ./backups)
+  backup:
+    image: mysql:8.0
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:-smartscore}
+      MYSQL_USER: ${DB_USER:-smartscore}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - ./backups:/backups
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /backups
+        echo "[backup] Layanan backup otomatis aktif (interval: $${BACKUP_INTERVAL_SECONDS}s, retensi: $${BACKUP_RETENTION_DAYS} hari)."
+        while true; do
+          TS="$$(date +%Y%m%d-%H%M%S)"
+          TMP_FILE="/backups/.smartscore-$${TS}.tmp"
+          OUT_FILE="/backups/smartscore-$${TS}.sql"
+          if mysqldump -h db -P 3306 \
+            -u"$$MYSQL_USER" -p"$$MYSQL_PASSWORD" \
+            --single-transaction --quick --routines --triggers \
+            --hex-blob --max-allowed-packet=64M \
+            --no-tablespaces \
+            "$$MYSQL_DATABASE" > "$$TMP_FILE"; then
+            if command -v gzip >/dev/null 2>&1; then
+              gzip -c "$$TMP_FILE" > "$${OUT_FILE}.gz"
+              rm -f "$$TMP_FILE"
+              echo "[backup] Berhasil: $${OUT_FILE}.gz"
+            else
+              mv "$$TMP_FILE" "$$OUT_FILE"
+              echo "[backup] Berhasil: $$OUT_FILE"
+            fi
+          else
+            rm -f "$$TMP_FILE"
+            echo "[backup] GAGAL membuat dump pada $${TS}" >&2
+          fi
+          find /backups -type f \( -name 'smartscore-*.sql' -o -name 'smartscore-*.sql.gz' \) -mtime +"$$BACKUP_RETENTION_DAYS" -delete || true
+          sleep "$$BACKUP_INTERVAL_SECONDS"
+        done
+    networks:
+      - smartscore_net
+
+volumes:
+  smartscore_mysql_data:
+    name: smartscore_mysql_data
+
+networks:
+  smartscore_net:
+    driver: bridge
