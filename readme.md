@@ -1,17 +1,15 @@
 # Important before installation
 
-Because this package is private, you have to ask for Github token in order to pull the image when running docker compose and run this command:
+## Configuration
+Rename `env.example` to `.env` and fill out the necessary configurations like database name, database username, database password, random secret strings, default admin username, email and password, etc.
+
+## Run the app
 ```bash
-echo "GITHUB_TOKEN" | docker login ghcr.io -u adnzaki --password-stdin
+docker compose up -d
 ```
 
-After that, you can run docker compose as usual:
-```bash
-docker compose -f docker-compose.ghcr.yml up -d
-```
-
-**Update to the latest version**:
+## **Update to the latest version**:
   ```bash
-  docker compose -f docker-compose.ghcr.yml pull app
-  docker compose -f docker-compose.ghcr.yml up -d app
+  docker compose pull app
+  docker compose up -d app
   ```
